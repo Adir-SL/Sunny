@@ -81,6 +81,41 @@ export function zonedTimeToUtc(year, month, day, hour, minute, timeZone) {
   return second === first ? adjusted : new Date(guess.getTime() - second * 1000);
 }
 
+/** When a forecast hour starts, as a Date, or null if the hour carries no time. */
+export function hourStart(hour, timeZone) {
+  const start = hour?.interval?.startTime ? new Date(hour.interval.startTime) : null;
+  if (start && !Number.isNaN(start.getTime())) return start;
+  const d = hour?.displayDateTime;
+  if (d?.year) return zonedTimeToUtc(d.year, d.month, d.day, Number(d.hours) || 0, 0, timeZone);
+  return null;
+}
+
+/** Whether `moment` falls inside a forecast hour (start inclusive, end exclusive). */
+export function hourCovers(hour, moment, timeZone) {
+  const start = hourStart(hour, timeZone);
+  if (!start) return false;
+  const endRaw = hour?.interval?.endTime ? new Date(hour.interval.endTime) : null;
+  const end = endRaw && !Number.isNaN(endRaw.getTime()) ? endRaw : new Date(start.getTime() + 3600 * 1000);
+  const t = moment.getTime();
+  return t >= start.getTime() && t < end.getTime();
+}
+
+/** Index of the forecast hour that holds `moment`, or -1 when none does. */
+export function hourIndexAt(hours, moment, timeZone) {
+  return (hours || []).findIndex((hour) => hourCovers(hour, moment, timeZone));
+}
+
+/**
+ * What the main card's top line shows for a picked hour: the live clock while that
+ * hour is under way, otherwise the hour's own start. The first slot is not special,
+ * because a forecast loaded before the hour turned still starts with the hour that has passed.
+ */
+export function heroTime(hour, now, timeZone) {
+  if (!hour || hourCovers(hour, now, timeZone)) return { moment: now, live: true };
+  const start = hourStart(hour, timeZone);
+  return start ? { moment: start, live: false } : { moment: now, live: true };
+}
+
 export function hourLocalDateKey(hour, timeZone) {
   const display = hour?.displayDateTime;
   if (display?.year && display?.month && display?.day) {

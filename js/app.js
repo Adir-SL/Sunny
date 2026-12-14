@@ -17,6 +17,8 @@ import {
   formatTemp,
   formatTempChange,
   hourDayBefore,
+  hourIndexAt,
+  heroTime,
   formatTempSpoken,
   placeKey,
   precipPercent,
@@ -25,7 +27,6 @@ import {
   uvCategory,
   weekdayFromCivil,
   zoneOffsetLabel,
-  zonedTimeToUtc,
 } from "./format.js";
 import { fallbackIconSvg, iconUrl } from "./icons.js";
 import {
@@ -426,7 +427,8 @@ function layoutHtml() {
   const high = formatTemp(degreesOf(days[0]?.maxTemperature), state.unit);
   const low = formatTemp(degreesOf(days[0]?.minTemperature), state.unit);
   const feelsLine = feels === "—" ? "" : `Feels like ${feels}`;
-  const changeLine = state.selectedHour > 0
+  const hero = heroTime(selected, new Date(), zone);
+  const changeLine = !hero.live
     ? hourChangeLine(selected, bundle.history?.historyHours, zone)
     : formatTempChange(degreesOf(current.currentConditionsHistory?.temperatureChange), state.unit);
   const highSpoken = formatTempSpoken(degreesOf(days[0]?.maxTemperature), state.unit);
@@ -439,7 +441,7 @@ function layoutHtml() {
   const blocks = {
     current: () => `<section class="hero" aria-labelledby="place-name">
         <div class="hero-body">
-          <p class="eyebrow"${state.selectedHour > 0 ? "" : " data-live-clock"}>${heroEyebrowHtml(heroMoment(selected, zone), zone)}</p>
+          <p class="eyebrow"${hero.live ? " data-live-clock" : ""}>${heroEyebrowHtml(hero.moment, zone)}</p>
           <p class="condition">${escapeHtml(condition)}</p>
           <div class="hero-mid">
             <div class="hero-readout">
@@ -618,27 +620,27 @@ function hourChangeLine(hour, historyHours, zone) {
   return formatTempChange(now - before, state.unit, isToday ? "yesterday" : "today");
 }
 
-/** The moment the main card speaks for: the picked hour, or now. */
-function heroMoment(hour, zone) {
-  if (state.selectedHour > 0 && hour) {
-    const start = hour.interval?.startTime ? new Date(hour.interval.startTime) : null;
-    if (start && !Number.isNaN(start.getTime())) return start;
-    const d = hour.displayDateTime;
-    if (d?.year) return zonedTimeToUtc(d.year, d.month, d.day, Number(d.hours) || 0, 0, zone);
-  }
-  return new Date();
-}
-
 /** "Monday 14 December · 09:41 · GMT+2" for the top line of the main card. */
 function heroEyebrowHtml(moment, zone) {
   return `${escapeHtml(formatLongDate(moment, zone))} · <time class="clock">${escapeHtml(formatClock(moment, zone))}</time> <span class="zone">· ${escapeHtml(zoneOffsetLabel(moment, zone))}</span>`;
 }
 
-/** Keep the main card's clock current between renders. */
+/** Keep the main card's clock current between renders, and follow "now" into the next hour. */
 function tickClock() {
   const line = els.main?.querySelector(".hero .eyebrow[data-live-clock]");
   if (!line) return;
-  const html = heroEyebrowHtml(new Date(), timeZone());
+  const zone = timeZone();
+  const now = new Date();
+  const hours = (state.bundle?.hours?.forecastHours || []).slice(0, HOURS_SHOWN);
+  const selected = hours[state.selectedHour] || hours[0];
+  if (!heroTime(selected, now, zone).live) {
+    // The hour that was "now" has ended: move the pick to the hour under way, if the forecast has it.
+    const index = hourIndexAt(hours, now, zone);
+    if (index >= 0) state.selectedHour = index;
+    render();
+    return;
+  }
+  const html = heroEyebrowHtml(now, zone);
   if (line.innerHTML !== html) line.innerHTML = html;
 }
 
