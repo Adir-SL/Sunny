@@ -1,4 +1,4 @@
-const CACHE = "sunny-v27";
+const CACHE = "sunny-v28";
 const ASSETS = [
   "./",
   "./index.html",
@@ -6,6 +6,7 @@ const ASSETS = [
   "./js/app.js",
   "./js/api.js",
   "./js/chart.js",
+  "./js/days.js",
   "./js/format.js",
   "./js/icons.js",
   "./js/layout.js",

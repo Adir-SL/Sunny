@@ -28,6 +28,18 @@ import {
   weekdayFromCivil,
   zoneOffsetLabel,
 } from "./format.js";
+import {
+  clampDay,
+  dayChangeLine,
+  dayMoment,
+  dayOffsetLabel,
+  dayPart,
+  dayPrecipPercent,
+  dragOffset,
+  heroDayCount,
+  swipeTarget,
+  todayDayIndex,
+} from "./days.js";
 import { fallbackIconSvg, iconUrl } from "./icons.js";
 import {
   DEFAULT_SECTIONS,
@@ -70,6 +82,8 @@ const state = {
   offline: !navigator.onLine,
   chartTab: "temp",
   selectedHour: 0,
+  /** Which day the main card shows: 0 is today, 1 tomorrow, and so on. */
+  heroDay: 0,
   searchResults: [],
   searchActive: -1,
   searchTimer: 0,
@@ -104,6 +118,12 @@ const els = {
 let searchTarget = "settings";
 const popoverSupported = typeof HTMLElement !== "undefined" && "popover" in HTMLElement.prototype;
 let drag = null;
+/** A horizontal drag on the main card that is under way. */
+let heroSwipe = null;
+/** After a swipe, the click that follows the finger lifting is swallowed. */
+let swallowClick = false;
+/** Set just before a day change renders, so the new day slides in from that side (1 from the right, -1 from the left). */
+let heroEnter = 0;
 let lastRenderedBundle = null;
 /** Bumped whenever a place is chosen, so a slow device-location lookup can't override a newer choice. */
 let locateSeq = 0;
@@ -196,6 +216,16 @@ function bind() {
   });
   els.main.addEventListener("click", onMainClick);
   els.main.addEventListener("keydown", onMainKeydown);
+  els.main.addEventListener("pointerdown", onHeroPointerDown);
+  els.main.addEventListener("pointermove", onHeroPointerMove);
+  els.main.addEventListener("pointerup", onHeroPointerUp);
+  els.main.addEventListener("pointercancel", onHeroPointerUp);
+  els.main.addEventListener("click", (event) => {
+    if (!swallowClick) return;
+    swallowClick = false;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
   els.main.addEventListener("error", onIconError, true);
   els.favoriteList.addEventListener("click", onFavoriteClick);
   els.installButton.addEventListener("click", install);
@@ -271,6 +301,7 @@ async function locate() {
       : "Your location is unavailable, so this forecast is for Ramat Gan, Israel.";
     state.place = { ...DEFAULT_PLACE };
     state.selectedHour = 0;
+    state.heroDay = 0;
     announce(state.locationNote);
     writePlace();
     renderLocationChip();
@@ -292,6 +323,7 @@ function selectPlace(place, source = "search", { fromLocate = false } = {}) {
     unnamed: Boolean(place.unnamed) || place.name === "Current location",
   };
   state.selectedHour = 0;
+  state.heroDay = 0;
   closeSearch();
   if (els.search) els.search.value = "";
   if (els.placesInput) els.placesInput.value = "";
@@ -387,6 +419,7 @@ function render() {
   const railScroll = sameForecast && oldRail ? oldRail.scrollLeft : 0;
   const railFocused = sameForecast && Boolean(document.activeElement?.closest?.(".rail"));
   els.main.innerHTML = layoutHtml();
+  heroEnter = 0;
   lastRenderedBundle = state.bundle;
   const rail = els.main.querySelector(".rail");
   if (rail && railScroll) rail.scrollLeft = railScroll;
@@ -416,59 +449,14 @@ function renderBanners() {
 function layoutHtml() {
   const bundle = state.bundle;
   const zone = timeZone();
-  const current = bundle.current || {};
   const hours = (bundle.hours?.forecastHours || []).slice(0, HOURS_SHOWN);
   const days = bundle.days?.forecastDays || [];
-  const selected = hours[state.selectedHour] || hours[0];
   const rainy = rainyHours(bundle.hours?.forecastHours || [], zone, new Date(), RAIN_THRESHOLD);
-  const condition = current.weatherCondition?.description?.text || "Conditions unavailable";
-  const temp = formatTemp(degreesOf(current.temperature), state.unit);
-  const feels = formatTemp(degreesOf(current.feelsLikeTemperature), state.unit);
-  const high = formatTemp(degreesOf(days[0]?.maxTemperature), state.unit);
-  const low = formatTemp(degreesOf(days[0]?.minTemperature), state.unit);
-  const feelsLine = feels === "—" ? "" : `Feels like ${feels}`;
-  const hero = heroTime(selected, new Date(), zone);
-  const changeLine = !hero.live
-    ? hourChangeLine(selected, bundle.history?.historyHours, zone)
-    : formatTempChange(degreesOf(current.currentConditionsHistory?.temperatureChange), state.unit);
-  const highSpoken = formatTempSpoken(degreesOf(days[0]?.maxTemperature), state.unit);
-  const lowSpoken = formatTempSpoken(degreesOf(days[0]?.minTemperature), state.unit);
-  const extremes = high === "—" && low === "—" ? "" : `<div class="hl" role="group" aria-label="High ${escapeHtml(highSpoken)}, low ${escapeHtml(lowSpoken)}">
-            <p><span class="hl-k">High</span> <strong>${high}</strong></p>
-            <p><span class="hl-k">Low</span> <strong>${low}</strong></p>
-          </div>`;
+  const selected = hours[state.selectedHour] || hours[0];
+  const current = bundle.current || {};
 
   const blocks = {
-    current: () => `<section class="hero" aria-labelledby="place-name">
-        <div class="hero-body">
-          <p class="eyebrow"${hero.live ? " data-live-clock" : ""}>${heroEyebrowHtml(hero.moment, zone)}</p>
-          <p class="condition">${escapeHtml(condition)}</p>
-          <div class="hero-mid">
-            <div class="hero-readout">
-              <h1 id="place-name">${escapeHtml(placeTitle(state.place))}</h1>
-              ${state.place.unnamed ? `<p class="region">Your location</p>` : state.place.region ? `<p class="region">${escapeHtml(state.place.region)}</p>` : ""}
-              <p class="temp" aria-label="${escapeHtml(formatTempSpoken(degreesOf(current.temperature), state.unit))}">${temp}</p>
-              ${extremes}
-            </div>
-            <div class="hero-icon-slot">
-              ${iconImg(current.weatherCondition, current.isDaytime !== false, "hero-icon", { animated: true })}
-            </div>
-          </div>
-          <div class="hero-foot">
-            ${feelsLine || changeLine ? `<div class="hero-notes">
-              ${feelsLine ? `<p class="feels">${escapeHtml(feelsLine)}</p>` : ""}
-              ${changeLine ? `<p class="feels vs-yesterday">${escapeHtml(changeLine)}</p>` : ""}
-            </div>` : `<span></span>`}
-            ${todayHtml(days[0], zone)}
-          </div>
-        </div>
-        <dl class="stats">
-          ${stat("Humidity", current.relativeHumidity != null ? `${current.relativeHumidity}%` : "—")}
-          ${statParts("Wind", windParts(current.wind))}
-          ${statParts("UV", uvParts(current.uvIndex))}
-          ${stat("Precipitation", popLabel(current.precipitation), { short: "Precip" })}
-        </dl>
-      </section>`,
+    current: () => heroHtml(heroView(bundle, zone)),
     rain: () => rainHtml(rainy),
     alerts: () => alertsHtml(bundle, zone),
     hourly: () => `<section class="panel hourly" aria-labelledby="hourly-title">
@@ -496,6 +484,126 @@ function layoutHtml() {
     .map((section) => blocks[section.id]())
     .join("");
   return `<div class="cards">${cards || `<p class="muted">All cards are hidden. Open settings to show one.</p>`}</div>`;
+}
+
+/** What the main card shows for the day it is on: today's live conditions, or a later day's forecast. */
+function heroView(bundle, zone) {
+  const now = new Date();
+  const current = bundle.current || {};
+  const hours = (bundle.hours?.forecastHours || []).slice(0, HOURS_SHOWN);
+  const days = bundle.days?.forecastDays || [];
+  const first = todayDayIndex(days, now, zone);
+  const count = heroDayCount(days, now, zone);
+  const offset = clampDay(state.heroDay, count);
+  state.heroDay = offset;
+  if (offset === 0 || !days[first + offset]) {
+    const selected = hours[state.selectedHour] || hours[0];
+    const hero = heroTime(selected, now, zone);
+    const feels = formatTemp(degreesOf(current.feelsLikeTemperature), state.unit);
+    return {
+      offset: 0,
+      count,
+      eyebrow: heroEyebrowHtml(hero.moment, zone),
+      live: hero.live,
+      condition: current.weatherCondition?.description?.text || "Conditions unavailable",
+      weatherCondition: current.weatherCondition,
+      isDaytime: current.isDaytime !== false,
+      temp: degreesOf(current.temperature),
+      day: days[first],
+      feelsLine: feels === "—" ? "" : `Feels like ${feels}`,
+      changeLine: !hero.live
+        ? hourChangeLine(selected, bundle.history?.historyHours, zone)
+        : formatTempChange(degreesOf(current.currentConditionsHistory?.temperatureChange), state.unit),
+      humidity: current.relativeHumidity,
+      wind: current.wind,
+      uv: current.uvIndex,
+      pop: precipPercent(current.precipitation),
+    };
+  }
+  const day = days[first + offset];
+  const part = dayPart(day);
+  const moment = dayMoment(day, zone) || now;
+  const feelsHigh = formatTemp(degreesOf(day.feelsLikeMaxTemperature), state.unit);
+  const feelsLow = formatTemp(degreesOf(day.feelsLikeMinTemperature), state.unit);
+  let feelsLine = "";
+  if (feelsHigh !== "—") feelsLine = feelsLow !== "—" ? `Feels like ${feelsHigh} / ${feelsLow}` : `Feels like ${feelsHigh}`;
+  return {
+    offset,
+    count,
+    eyebrow: dayEyebrowHtml(moment, offset, zone),
+    live: false,
+    condition: part.weatherCondition?.description?.text || "Conditions unavailable",
+    weatherCondition: part.weatherCondition,
+    isDaytime: true,
+    temp: degreesOf(day.maxTemperature),
+    tempIsHigh: true,
+    day,
+    feelsLine,
+    changeLine: dayChangeLine(day, days[first + offset - 1], offset, state.unit),
+    humidity: part.relativeHumidity,
+    wind: part.wind,
+    uv: part.uvIndex,
+    pop: dayPrecipPercent(day),
+  };
+}
+
+function heroHtml(view) {
+  const zone = timeZone();
+  const temp = formatTemp(view.temp, state.unit);
+  const tempSpoken = formatTempSpoken(view.temp, state.unit);
+  const high = formatTemp(degreesOf(view.day?.maxTemperature), state.unit);
+  const low = formatTemp(degreesOf(view.day?.minTemperature), state.unit);
+  const highSpoken = formatTempSpoken(degreesOf(view.day?.maxTemperature), state.unit);
+  const lowSpoken = formatTempSpoken(degreesOf(view.day?.minTemperature), state.unit);
+  const extremes = high === "—" && low === "—" ? "" : `<div class="hl" role="group" aria-label="High ${escapeHtml(highSpoken)}, low ${escapeHtml(lowSpoken)}">
+            <p><span class="hl-k">High</span> <strong>${high}</strong></p>
+            <p><span class="hl-k">Low</span> <strong>${low}</strong></p>
+          </div>`;
+  const { feelsLine, changeLine } = view;
+  const many = view.count > 1;
+  const enter = heroEnter > 0 ? " enter-next" : heroEnter < 0 ? " enter-prev" : "";
+  const dots = many
+    ? `<div class="day-dots" aria-hidden="true">${Array.from({ length: view.count }, (_, index) => `<span${index === view.offset ? ` class="is-on"` : ""}></span>`).join("")}</div>`
+    : "";
+  return `<section class="hero${many ? " is-swipeable" : ""}" aria-labelledby="place-name" data-day="${view.offset}"${many ? ` tabindex="0" aria-describedby="hero-days"` : ""}>
+      <div class="hero-slide${enter}">
+        <div class="hero-body">
+          <p class="eyebrow"${view.offset === 0 && view.live ? " data-live-clock" : ""}>${view.eyebrow}</p>
+          <p class="condition">${escapeHtml(view.condition)}</p>
+          <div class="hero-mid">
+            <div class="hero-readout">
+              <h1 id="place-name">${escapeHtml(placeTitle(state.place))}</h1>
+              ${state.place.unnamed ? `<p class="region">Your location</p>` : state.place.region ? `<p class="region">${escapeHtml(state.place.region)}</p>` : ""}
+              <p class="temp" aria-label="${escapeHtml(view.tempIsHigh ? `High ${tempSpoken}` : tempSpoken)}">${temp}</p>
+              ${extremes}
+            </div>
+            <div class="hero-icon-slot">
+              ${iconImg(view.weatherCondition, view.isDaytime, "hero-icon", { animated: true })}
+            </div>
+          </div>
+          <div class="hero-foot">
+            ${feelsLine || changeLine ? `<div class="hero-notes">
+              ${feelsLine ? `<p class="feels">${escapeHtml(feelsLine)}</p>` : ""}
+              ${changeLine ? `<p class="feels vs-yesterday">${escapeHtml(changeLine)}</p>` : ""}
+            </div>` : `<span></span>`}
+            ${todayHtml(view.day, zone)}
+          </div>
+        </div>
+        <dl class="stats">
+          ${stat("Humidity", view.humidity != null ? `${view.humidity}%` : "—")}
+          ${statParts("Wind", windParts(view.wind))}
+          ${statParts("UV", uvParts(view.uv))}
+          ${stat("Precipitation", view.pop == null ? "—" : `${view.pop}%`, { short: "Precip" })}
+        </dl>
+      </div>
+      ${dots}
+      ${many ? `<p id="hero-days" class="sr-only">${escapeHtml(dayOffsetLabel(view.offset))}, day ${view.offset + 1} of ${view.count}. Swipe, or use the left and right arrow keys, to see other days.</p>` : ""}
+    </section>`;
+}
+
+/** "Tuesday 15 December · Tomorrow" for a later day on the main card. */
+function dayEyebrowHtml(moment, offset, zone) {
+  return `${escapeHtml(formatLongDate(moment, zone))} · <span class="day-tag">${escapeHtml(dayOffsetLabel(offset))}</span>`;
 }
 
 /** A stat tile. `short` is the label shown on narrow screens; `sub` is a qualifier (direction, category) that drops to its own line there. */
@@ -528,12 +636,6 @@ function windLabel(wind) {
 function uvParts(index) {
   if (index == null || index === "") return ["—", ""];
   return [String(index), uvCategory(index) || ""];
-}
-
-function popLabel(precipitation) {
-  const percent = precipPercent(precipitation);
-  if (percent == null) return "—";
-  return `${percent}%`;
 }
 
 function sunGlyph(kind) {
@@ -644,6 +746,127 @@ function tickClock() {
   if (line.innerHTML !== html) line.innerHTML = html;
 }
 
+function reducedMotion() {
+  return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+}
+
+function currentDayCount() {
+  return heroDayCount(state.bundle?.days?.forecastDays || [], new Date(), timeZone());
+}
+
+/** Move the main card to another day, sliding the old one out and the new one in. */
+function goToDay(target, { focus = false } = {}) {
+  const hero = els.main.querySelector(".hero");
+  const slide = hero?.querySelector(".hero-slide");
+  const count = currentDayCount();
+  const next = clampDay(target, count);
+  if (next === state.heroDay) {
+    if (slide) settleSlide(slide);
+    return;
+  }
+  const direction = next > state.heroDay ? 1 : -1;
+  const show = () => {
+    if (next === 0) followNow();
+    state.heroDay = next;
+    heroEnter = reducedMotion() ? 0 : direction;
+    render();
+    if (focus) els.main.querySelector(".hero")?.focus({ preventScroll: true });
+    const day = (state.bundle?.days?.forecastDays || [])[todayDayIndex(state.bundle?.days?.forecastDays || [], new Date(), timeZone()) + next];
+    const condition = next === 0
+      ? state.bundle?.current?.weatherCondition?.description?.text
+      : dayPart(day).weatherCondition?.description?.text;
+    announce([dayOffsetLabel(next), condition].filter(Boolean).join(", ") + ".");
+  };
+  if (!slide || reducedMotion()) {
+    show();
+    return;
+  }
+  slide.style.transition = "transform 150ms ease-in, opacity 150ms ease-in";
+  slide.style.transform = `translate3d(${direction * -32}%, 0, 0)`;
+  slide.style.opacity = "0";
+  window.setTimeout(show, 140);
+}
+
+/** Back on today, a picked hour that has already ended gives way to the hour under way. */
+function followNow() {
+  const zone = timeZone();
+  const now = new Date();
+  const hours = (state.bundle?.hours?.forecastHours || []).slice(0, HOURS_SHOWN);
+  const selected = hours[state.selectedHour];
+  const end = selected?.interval?.endTime ? new Date(selected.interval.endTime) : null;
+  if (end && end <= now) {
+    const index = hourIndexAt(hours, now, zone);
+    if (index >= 0) state.selectedHour = index;
+  }
+}
+
+function settleSlide(slide) {
+  slide.style.transition = reducedMotion() ? "" : "transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 220ms ease-out";
+  slide.style.transform = "";
+  slide.style.opacity = "";
+}
+
+function onHeroPointerDown(event) {
+  const hero = event.target.closest(".hero.is-swipeable");
+  if (!hero || !event.isPrimary) return;
+  if (event.pointerType === "mouse" && event.button !== 0) return;
+  heroSwipe = {
+    pointerId: event.pointerId,
+    hero,
+    x: event.clientX,
+    y: event.clientY,
+    t: event.timeStamp,
+    dx: 0,
+    active: false,
+  };
+}
+
+function onHeroPointerMove(event) {
+  if (!heroSwipe || event.pointerId !== heroSwipe.pointerId) return;
+  const dx = event.clientX - heroSwipe.x;
+  const dy = event.clientY - heroSwipe.y;
+  if (!heroSwipe.active) {
+    if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
+      heroSwipe = null; // a vertical scroll: leave it to the page
+      return;
+    }
+    if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy)) return;
+    heroSwipe.active = true;
+    heroSwipe.hero.classList.add("is-dragging");
+    try { heroSwipe.hero.setPointerCapture(event.pointerId); } catch { /* not capturable */ }
+  }
+  heroSwipe.dx = dx;
+  const slide = heroSwipe.hero.querySelector(".hero-slide");
+  if (!slide) return;
+  const moved = dragOffset(dx, { offset: state.heroDay, count: currentDayCount() });
+  const width = heroSwipe.hero.clientWidth || 360;
+  slide.style.transition = "none";
+  slide.style.transform = `translate3d(${moved}px, 0, 0)`;
+  slide.style.opacity = String(Math.max(0.35, 1 - Math.abs(moved) / width));
+}
+
+function onHeroPointerUp(event) {
+  if (!heroSwipe || event.pointerId !== heroSwipe.pointerId) return;
+  const swipe = heroSwipe;
+  heroSwipe = null;
+  if (!swipe.active) return;
+  swipe.hero.classList.remove("is-dragging");
+  swallowClick = true;
+  window.setTimeout(() => { swallowClick = false; }, 0);
+  if (event.type === "pointercancel") {
+    const slide = swipe.hero.querySelector(".hero-slide");
+    if (slide) settleSlide(slide);
+    return;
+  }
+  const target = swipeTarget({
+    dx: swipe.dx,
+    durationMs: event.timeStamp - swipe.t,
+    offset: state.heroDay,
+    count: currentDayCount(),
+  });
+  goToDay(target);
+}
+
 function railItem(hour, index) {
   const selected = index === state.selectedHour;
   const pop = precipPercent(hour.precipitation);
@@ -729,21 +952,29 @@ function onMainClick(event) {
   const hourButton = event.target.closest("[data-hour]");
   if (hourButton && !hourButton.closest(".chart")) {
     state.selectedHour = Number(hourButton.dataset.hour);
+    state.heroDay = 0;
     render();
   }
   const hit = event.target.closest(".chart .hit");
   if (hit) {
     state.selectedHour = Number(hit.dataset.hour);
+    state.heroDay = 0;
     render();
     document.querySelector(`.rail-item[data-hour="${state.selectedHour}"]`)?.scrollIntoView({ inline: "center", block: "nearest" });
   }
 }
 
 function onMainKeydown(event) {
+  if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
+  if (event.target.matches?.(".hero.is-swipeable")) {
+    event.preventDefault();
+    goToDay(state.heroDay + (event.key === "ArrowRight" ? 1 : -1), { focus: true });
+    return;
+  }
   const rail = event.target.closest(".rail");
   if (!rail) return;
-  if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
   event.preventDefault();
+  state.heroDay = 0;
   const count = state.bundle?.hours?.forecastHours?.slice(0, HOURS_SHOWN).length || 0;
   const next = state.selectedHour + (event.key === "ArrowRight" ? 1 : -1);
   state.selectedHour = Math.max(0, Math.min(count - 1, next));

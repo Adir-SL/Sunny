@@ -11,6 +11,7 @@ Live Google Weather is used whenever a key or proxy is configured. The labeled s
 ## What you can do
 
 - Current temperature, feels-like, condition icon ([Meteocons](https://meteocons.com) by Bas Milius, MIT, self-hosted in `icons/meteocons`), humidity, wind, UV, and precipitation chance
+- Swipe the main card left and right (or focus it and use the arrow keys) to move from today to tomorrow and on through the 10-day forecast. Later days show that day's high, low, conditions, sunrise and sunset, and compare its high with the day before. Tapping an hour in the hourly rail brings the card back to today
 - Hourly chart with Temperature, Precipitation, and Wind tabs, plus the next 24 hours
 - 10-day forecast with highs and lows
 - Rain warning that lists every hour **today** with more than 30% precipitation chance
