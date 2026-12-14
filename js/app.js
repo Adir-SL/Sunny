@@ -123,8 +123,11 @@ let drag = null;
 let heroSwipe = null;
 /** After a swipe, the click that follows the finger lifting is swallowed. */
 let swallowClick = false;
-/** Set just before a day change renders, so the new day slides in from that side (1 from the right, -1 from the left). */
-let heroEnter = 0;
+/** Set just before a render that should slide the row of day cards from this day to the current one. */
+let heroTrackFrom = null;
+/** How the row of day cards settles: a long, soft ease-out, close to a spring with no bounce. */
+const STACK_MS = 520;
+const STACK_EASE = "cubic-bezier(0.22, 1, 0.36, 1)";
 /** The swipe nudge plays at most once per page load. */
 let hintShown = false;
 const SWIPE_HINT_KEY = "sunny.swipeHint";
@@ -424,8 +427,10 @@ function render() {
   const railScroll = sameForecast && oldRail ? oldRail.scrollLeft : 0;
   const railFocused = sameForecast && Boolean(document.activeElement?.closest?.(".rail"));
   els.main.innerHTML = layoutHtml();
-  heroEnter = 0;
+  const trackFrom = heroTrackFrom;
+  heroTrackFrom = null;
   lastRenderedBundle = state.bundle;
+  if (trackFrom != null && trackFrom !== state.heroDay) slideTrackTo(state.heroDay);
   maybeHintSwipe();
   const rail = els.main.querySelector(".rail");
   if (rail && railScroll) rail.scrollLeft = railScroll;
@@ -462,7 +467,7 @@ function layoutHtml() {
   const current = bundle.current || {};
 
   const blocks = {
-    current: () => heroHtml(heroView(bundle, zone)),
+    current: () => heroStackHtml(bundle, zone),
     rain: () => rainHtml(rainy),
     alerts: () => alertsHtml(bundle, zone),
     hourly: () => `<section class="panel hourly" aria-labelledby="hourly-title">
@@ -493,15 +498,14 @@ function layoutHtml() {
 }
 
 /** What the main card shows for the day it is on: today's live conditions, or a later day's forecast. */
-function heroView(bundle, zone) {
+function heroView(bundle, zone, wanted) {
   const now = new Date();
   const current = bundle.current || {};
   const hours = (bundle.hours?.forecastHours || []).slice(0, HOURS_SHOWN);
   const days = bundle.days?.forecastDays || [];
   const first = todayDayIndex(days, now, zone);
   const count = heroDayCount(days, now, zone);
-  const offset = clampDay(state.heroDay, count);
-  state.heroDay = offset;
+  const offset = clampDay(wanted, count);
   if (offset === 0 || !days[first + offset]) {
     const selected = hours[state.selectedHour] || hours[0];
     const hero = heroTime(selected, now, zone);
@@ -553,7 +557,41 @@ function heroView(bundle, zone) {
   };
 }
 
-function heroHtml(view) {
+/** The main card: one card per day in a row that slides sideways under the finger, like a stack of widgets. */
+function heroStackHtml(bundle, zone) {
+  const count = heroDayCount(bundle.days?.forecastDays || [], new Date(), zone);
+  const offset = clampDay(state.heroDay, count);
+  state.heroDay = offset;
+  const many = count > 1;
+  const slides = Array.from({ length: count }, (_, index) => slideHtml(heroView(bundle, zone, index), index === offset)).join("");
+  // Coming back to today from a later day starts where the row was, then slides.
+  const from = heroTrackFrom != null ? clampDay(heroTrackFrom, count) : offset;
+  const nav = many
+    ? `<div class="day-nav">
+        <button type="button" class="day-step" data-day-step="-1" aria-label="Previous day"${offset === 0 ? " disabled" : ""}>${chevron("left")}</button>
+        <div class="day-dots" aria-hidden="true">${Array.from({ length: count }, (_, index) => `<span${index === offset ? ` class="is-on"` : ""}></span>`).join("")}</div>
+        <button type="button" class="day-step" data-day-step="1" aria-label="Next day"${offset >= count - 1 ? " disabled" : ""}>${chevron("right")}</button>
+      </div>
+      <p id="hero-days" class="sr-only">${heroDaysText(offset, count)}</p>`
+    : "";
+  return `<section class="hero is-stack${many ? " is-swipeable" : ""}" aria-labelledby="place-name" data-day="${offset}" data-count="${count}"${many ? ` tabindex="0" aria-describedby="hero-days"` : ""}>
+      <div class="hero-viewport">
+        <div class="hero-track" style="transform: ${trackTransform(from)}">${slides}</div>
+      </div>
+      ${nav}
+    </section>`;
+}
+
+function heroDaysText(offset, count) {
+  return `${escapeHtml(dayOffsetLabel(offset))}, day ${offset + 1} of ${count}. Swipe, or use the left and right arrow keys, to see other days.`;
+}
+
+/** Where the row of day cards sits for a day, plus any finger travel in pixels. */
+function trackTransform(offset, px = 0) {
+  return `translate3d(calc(${-offset} * (100% + var(--stack-gap)) + ${Math.round(px * 10) / 10}px), 0, 0)`;
+}
+
+function slideHtml(view, active) {
   const zone = timeZone();
   const temp = formatTemp(view.temp, state.unit);
   const tempSpoken = formatTempSpoken(view.temp, state.unit);
@@ -566,29 +604,21 @@ function heroHtml(view) {
             <p><span class="hl-k">Low</span> <strong>${low}</strong></p>
           </div>`;
   const { feelsLine, changeLine } = view;
-  const many = view.count > 1;
-  const enter = heroEnter > 0 ? " enter-next" : heroEnter < 0 ? " enter-prev" : "";
-  const dots = many
-    ? `<div class="day-nav">
-        <button type="button" class="day-step" data-day-step="-1" aria-label="Previous day"${view.offset === 0 ? " disabled" : ""}>${chevron("left")}</button>
-        <div class="day-dots" aria-hidden="true">${Array.from({ length: view.count }, (_, index) => `<span${index === view.offset ? ` class="is-on"` : ""}></span>`).join("")}</div>
-        <button type="button" class="day-step" data-day-step="1" aria-label="Next day"${view.offset >= view.count - 1 ? " disabled" : ""}>${chevron("right")}</button>
-      </div>`
-    : "";
-  return `<section class="hero${many ? " is-swipeable" : ""}" aria-labelledby="place-name" data-day="${view.offset}"${many ? ` tabindex="0" aria-describedby="hero-days"` : ""}>
-      <div class="hero-slide${enter}">
+  const today = view.offset === 0;
+  const title = escapeHtml(placeTitle(state.place));
+  return `<div class="hero-slide${active ? " is-current" : ""}" data-slide="${view.offset}"${active ? "" : ` aria-hidden="true" inert`}>
         <div class="hero-body">
-          <p class="eyebrow"${view.offset === 0 && view.live ? " data-live-clock" : ""}>${view.eyebrow}</p>
+          <p class="eyebrow"${today && view.live ? " data-live-clock" : ""}>${view.eyebrow}</p>
           <p class="condition">${escapeHtml(view.condition)}</p>
           <div class="hero-mid">
             <div class="hero-readout">
-              <h1 id="place-name">${escapeHtml(placeTitle(state.place))}</h1>
+              ${today ? `<h1 id="place-name">${title}</h1>` : `<p class="h1">${title}</p>`}
               ${state.place.unnamed ? `<p class="region">Your location</p>` : state.place.region ? `<p class="region">${escapeHtml(state.place.region)}</p>` : ""}
               <p class="temp" aria-label="${escapeHtml(view.tempIsHigh ? `High ${tempSpoken}` : tempSpoken)}">${temp}</p>
               ${extremes}
             </div>
             <div class="hero-icon-slot">
-              ${iconImg(view.weatherCondition, view.isDaytime, "hero-icon", { animated: true })}
+              ${iconImg(view.weatherCondition, view.isDaytime, "hero-icon", { animated: today })}
             </div>
           </div>
           <div class="hero-foot">
@@ -605,10 +635,7 @@ function heroHtml(view) {
           ${statParts("UV", uvParts(view.uv))}
           ${stat("Precipitation", view.pop == null ? "—" : `${view.pop}%`, { short: "Precip" })}
         </dl>
-      </div>
-      ${dots}
-      ${many ? `<p id="hero-days" class="sr-only">${escapeHtml(dayOffsetLabel(view.offset))}, day ${view.offset + 1} of ${view.count}. Swipe, or use the left and right arrow keys, to see other days.</p>` : ""}
-    </section>`;
+      </div>`;
 }
 
 function chevron(direction) {
@@ -762,8 +789,9 @@ function tickClock() {
 }
 
 /** Picking an hour shows today on the main card. Coming from a later day, today slides back in from the left. */
+/** Picking an hour shows today on the main card. Coming from a later day, the row slides back to today. */
 function backToToday() {
-  if (state.heroDay > 0 && !reducedMotion()) heroEnter = -1;
+  if (state.heroDay > 0 && !reducedMotion()) heroTrackFrom = state.heroDay;
   state.heroDay = 0;
 }
 
@@ -772,19 +800,19 @@ function markSwiped() {
   try { localStorage.setItem(SWIPE_HINT_KEY, "done"); } catch { /* storage unavailable */ }
 }
 
-/** Nudge the card sideways once per visit, for the first few visits, until someone has swiped. */
+/** Nudge the row sideways once per visit, for the first few visits, until someone has swiped. */
 function maybeHintSwipe() {
   if (hintShown || reducedMotion() || state.heroDay !== 0) return;
-  const slide = els.main.querySelector(".hero.is-swipeable .hero-slide");
-  if (!slide) return;
+  const track = els.main.querySelector(".hero.is-swipeable .hero-track");
+  if (!track) return;
   try {
     const step = swipeHintStep(localStorage.getItem(SWIPE_HINT_KEY), SWIPE_HINT_VISITS);
     if (!step.show) return;
     localStorage.setItem(SWIPE_HINT_KEY, step.next);
   } catch { /* storage unavailable: still show it this once */ }
   hintShown = true;
-  slide.classList.add("hint");
-  slide.addEventListener("animationend", () => slide.classList.remove("hint"), { once: true });
+  track.classList.add("hint");
+  track.addEventListener("animationend", () => track.classList.remove("hint"), { once: true });
 }
 
 function reducedMotion() {
@@ -795,44 +823,73 @@ function currentDayCount() {
   return heroDayCount(state.bundle?.days?.forecastDays || [], new Date(), timeZone());
 }
 
-/** Move the main card to another day, sliding the old one out and the new one in. */
-function goToDay(target, { focus = false, focusSelector = "" } = {}) {
+/** Slide the row of day cards so `offset` is in view, from wherever it is now. */
+function slideTrackTo(offset, { animate = true } = {}) {
+  const track = els.main.querySelector(".hero-track");
+  if (!track) return;
+  track.classList.remove("hint");
+  if (!animate || reducedMotion()) {
+    track.style.transition = "none";
+    track.style.transform = trackTransform(offset);
+    return;
+  }
+  void track.offsetWidth; // commit the starting position before the transition begins
+  track.style.transition = `transform ${STACK_MS}ms ${STACK_EASE}`;
+  track.style.transform = trackTransform(offset);
+}
+
+/** Mark which day is in view without rebuilding the cards, so the slide is never interrupted. */
+function setCurrentDay(offset, count) {
+  state.heroDay = offset;
   const hero = els.main.querySelector(".hero");
-  const slide = hero?.querySelector(".hero-slide");
+  if (!hero) return;
+  hero.dataset.day = String(offset);
+  hero.querySelectorAll(".hero-slide").forEach((slide) => {
+    const current = Number(slide.dataset.slide) === offset;
+    slide.classList.toggle("is-current", current);
+    slide.toggleAttribute("inert", !current);
+    if (current) slide.removeAttribute("aria-hidden");
+    else slide.setAttribute("aria-hidden", "true");
+  });
+  hero.querySelectorAll(".day-dots span").forEach((dot, index) => dot.classList.toggle("is-on", index === offset));
+  const prev = hero.querySelector('.day-step[data-day-step="-1"]');
+  const next = hero.querySelector('.day-step[data-day-step="1"]');
+  if (prev) prev.disabled = offset === 0;
+  if (next) next.disabled = offset >= count - 1;
+  const text = hero.querySelector("#hero-days");
+  if (text) text.innerHTML = heroDaysText(offset, count);
+}
+
+/** Move the main card to another day: the row of cards slides until that day is in view. */
+function goToDay(target, { focus = false, focusSelector = "" } = {}) {
   const count = currentDayCount();
   const next = clampDay(target, count);
   if (next === state.heroDay) {
-    if (slide) settleSlide(slide);
+    slideTrackTo(next); // settle back after a drag that didn't go far enough
     return;
   }
-  const direction = next > state.heroDay ? 1 : -1;
-  const show = () => {
-    if (next === 0) followNow();
-    state.heroDay = next;
-    heroEnter = reducedMotion() ? 0 : direction;
+  if (next === 0 && followNow()) {
+    // The hour picked for today has ended: rebuild today's card, then slide back to it.
+    if (!reducedMotion()) heroTrackFrom = state.heroDay;
+    state.heroDay = 0;
     render();
-    if (focus) els.main.querySelector(".hero")?.focus({ preventScroll: true });
-    if (focusSelector) {
-      const button = els.main.querySelector(focusSelector);
-      (button && !button.disabled ? button : els.main.querySelector(".hero"))?.focus({ preventScroll: true });
-    }
-    const day = (state.bundle?.days?.forecastDays || [])[todayDayIndex(state.bundle?.days?.forecastDays || [], new Date(), timeZone()) + next];
-    const condition = next === 0
-      ? state.bundle?.current?.weatherCondition?.description?.text
-      : dayPart(day).weatherCondition?.description?.text;
-    announce([dayOffsetLabel(next), condition].filter(Boolean).join(", ") + ".");
-  };
-  if (!slide || reducedMotion()) {
-    show();
-    return;
+  } else {
+    setCurrentDay(next, count);
+    slideTrackTo(next);
   }
-  slide.style.transition = "transform 150ms ease-in, opacity 150ms ease-in";
-  slide.style.transform = `translate3d(${direction * -32}%, 0, 0)`;
-  slide.style.opacity = "0";
-  window.setTimeout(show, 140);
+  if (focus) els.main.querySelector(".hero")?.focus({ preventScroll: true });
+  if (focusSelector) {
+    const button = els.main.querySelector(focusSelector);
+    (button && !button.disabled ? button : els.main.querySelector(".hero"))?.focus({ preventScroll: true });
+  }
+  const day = (state.bundle?.days?.forecastDays || [])[todayDayIndex(state.bundle?.days?.forecastDays || [], new Date(), timeZone()) + next];
+  const condition = next === 0
+    ? state.bundle?.current?.weatherCondition?.description?.text
+    : dayPart(day).weatherCondition?.description?.text;
+  announce([dayOffsetLabel(next), condition].filter(Boolean).join(", ") + ".");
 }
 
-/** Back on today, a picked hour that has already ended gives way to the hour under way. */
+/** Back on today, a picked hour that has already ended gives way to the hour under way. Returns whether it moved. */
 function followNow() {
   const zone = timeZone();
   const now = new Date();
@@ -841,14 +898,28 @@ function followNow() {
   const end = selected?.interval?.endTime ? new Date(selected.interval.endTime) : null;
   if (end && end <= now) {
     const index = hourIndexAt(hours, now, zone);
-    if (index >= 0) state.selectedHour = index;
+    if (index >= 0 && index !== state.selectedHour) {
+      state.selectedHour = index;
+      return true;
+    }
+  }
+  return false;
+}
+
+/** The row's horizontal position in pixels right now, even partway through a slide. */
+function trackX(track) {
+  const value = getComputedStyle(track).transform;
+  if (!value || value === "none") return 0;
+  try {
+    return new DOMMatrixReadOnly(value).m41;
+  } catch {
+    const parts = value.match(/matrix(?:3d)?\(([^)]+)\)/)?.[1]?.split(",").map(Number) || [];
+    return parts.length === 16 ? parts[12] : parts.length === 6 ? parts[4] : 0;
   }
 }
 
-function settleSlide(slide) {
-  slide.style.transition = reducedMotion() ? "" : "transform 220ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 220ms ease-out";
-  slide.style.transform = "";
-  slide.style.opacity = "";
+function stackGap(hero) {
+  return parseFloat(getComputedStyle(hero).getPropertyValue("--stack-gap")) || 12;
 }
 
 function onHeroPointerDown(event) {
@@ -862,6 +933,9 @@ function onHeroPointerDown(event) {
     y: event.clientY,
     t: event.timeStamp,
     dx: 0,
+    base: 0,
+    startDx: 0,
+    samples: [],
     active: false,
   };
 }
@@ -870,6 +944,8 @@ function onHeroPointerMove(event) {
   if (!heroSwipe || event.pointerId !== heroSwipe.pointerId) return;
   const dx = event.clientX - heroSwipe.x;
   const dy = event.clientY - heroSwipe.y;
+  const track = heroSwipe.hero.querySelector(".hero-track");
+  if (!track) return;
   if (!heroSwipe.active) {
     if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) {
       heroSwipe = null; // a vertical scroll: leave it to the page
@@ -877,19 +953,31 @@ function onHeroPointerMove(event) {
     }
     if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy)) return;
     heroSwipe.active = true;
+    // Catch the row where it is, even if it is still settling from the last swipe.
+    const viewport = heroSwipe.hero.querySelector(".hero-viewport");
+    const step = (viewport?.clientWidth || heroSwipe.hero.clientWidth || 360) + stackGap(heroSwipe.hero);
+    heroSwipe.base = trackX(track) + state.heroDay * step;
+    heroSwipe.startDx = dx;
+    track.classList.remove("hint");
+    track.classList.add("is-lifted");
     heroSwipe.hero.classList.add("is-dragging");
-    // A running slide-in or nudge animation would override the finger's position.
-    heroSwipe.hero.querySelector(".hero-slide")?.classList.remove("hint", "enter-next", "enter-prev");
     try { heroSwipe.hero.setPointerCapture(event.pointerId); } catch { /* not capturable */ }
   }
-  heroSwipe.dx = dx;
-  const slide = heroSwipe.hero.querySelector(".hero-slide");
-  if (!slide) return;
-  const moved = dragOffset(dx, { offset: state.heroDay, count: currentDayCount() });
-  const width = heroSwipe.hero.clientWidth || 360;
-  slide.style.transition = "none";
-  slide.style.transform = `translate3d(${moved}px, 0, 0)`;
-  slide.style.opacity = String(Math.max(0.35, 1 - Math.abs(moved) / width));
+  heroSwipe.dx = heroSwipe.base + dx - heroSwipe.startDx;
+  heroSwipe.samples.push({ x: event.clientX, t: event.timeStamp });
+  if (heroSwipe.samples.length > 6) heroSwipe.samples.shift();
+  const moved = dragOffset(heroSwipe.dx, { offset: state.heroDay, count: currentDayCount() });
+  track.style.transition = "none";
+  track.style.transform = trackTransform(state.heroDay, moved);
+}
+
+/** The finger's speed over its last few moves, in pixels per millisecond (negative is leftward). */
+function releaseVelocity(samples) {
+  if (samples.length < 2) return 0;
+  const last = samples[samples.length - 1];
+  const first = samples.find((sample) => last.t - sample.t <= 120) || samples[0];
+  const dt = last.t - first.t;
+  return dt > 0 ? (last.x - first.x) / dt : 0;
 }
 
 function onHeroPointerUp(event) {
@@ -898,17 +986,18 @@ function onHeroPointerUp(event) {
   heroSwipe = null;
   if (!swipe.active) return;
   swipe.hero.classList.remove("is-dragging");
+  swipe.hero.querySelector(".hero-track")?.classList.remove("is-lifted");
   swallowClick = true;
   window.setTimeout(() => { swallowClick = false; }, 0);
   if (event.type === "pointercancel") {
-    const slide = swipe.hero.querySelector(".hero-slide");
-    if (slide) settleSlide(slide);
+    slideTrackTo(state.heroDay);
     return;
   }
   markSwiped();
   const target = swipeTarget({
     dx: swipe.dx,
     durationMs: event.timeStamp - swipe.t,
+    velocity: releaseVelocity(swipe.samples),
     offset: state.heroDay,
     count: currentDayCount(),
   });

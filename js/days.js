@@ -44,9 +44,15 @@ export function dayOffsetLabel(offset) {
  * Which day a finished drag lands on. Dragging left (negative dx) moves to a later day,
  * dragging right moves back. A short quick flick counts too.
  */
-export function swipeTarget({ dx, durationMs = Infinity, offset, count }) {
+export function swipeTarget({ dx, durationMs = Infinity, velocity = null, offset, count }) {
   const distance = Math.abs(dx);
-  const speed = durationMs > 0 ? distance / durationMs : 0;
+  // A flick at release decides on its own, in the direction it was going.
+  if (velocity != null && Math.abs(velocity) >= SWIPE_VELOCITY && distance >= 16 && Math.sign(velocity) === Math.sign(dx)) {
+    return clampDay(offset + (velocity < 0 ? 1 : -1), count);
+  }
+  // A flick back toward where it started cancels the swipe.
+  if (velocity != null && Math.abs(velocity) >= SWIPE_VELOCITY && Math.sign(velocity) !== Math.sign(dx)) return offset;
+  const speed = velocity == null && durationMs > 0 ? distance / durationMs : 0;
   const decided = distance >= SWIPE_DISTANCE || (distance >= 16 && speed >= SWIPE_VELOCITY);
   if (!decided) return offset;
   return clampDay(offset + (dx < 0 ? 1 : -1), count);

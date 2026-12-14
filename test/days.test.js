@@ -96,3 +96,14 @@ test("the swipe nudge shows on the first few visits and stops once someone has s
   assert.deepEqual(swipeHintStep("3", 3), { show: false, next: null });
   assert.deepEqual(swipeHintStep("done", 3), { show: false, next: null });
 });
+
+test("the finger's speed at release decides a short swipe", () => {
+  assert.equal(swipeTarget({ dx: -30, velocity: -0.8, offset: 2, count: 10 }), 3);
+  assert.equal(swipeTarget({ dx: 30, velocity: 0.8, offset: 2, count: 10 }), 1);
+  // Slow at release and short: stays put.
+  assert.equal(swipeTarget({ dx: -30, velocity: -0.05, offset: 2, count: 10 }), 2);
+  // Dragged far, then eased back slowly: distance still counts.
+  assert.equal(swipeTarget({ dx: -90, velocity: 0.1, offset: 2, count: 10 }), 3);
+  // Dragged far, then flicked back: cancelled.
+  assert.equal(swipeTarget({ dx: -90, velocity: 0.9, offset: 2, count: 10 }), 2);
+});
