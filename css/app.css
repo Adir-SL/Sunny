@@ -92,7 +92,11 @@ body {
   line-height: 1.5;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
+input, textarea, [contenteditable] { -webkit-user-select: text; user-select: text; -webkit-touch-callout: default; }
 img { max-width: 100%; display: block; }
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
@@ -476,6 +480,7 @@ button.location-chip[aria-expanded="true"] { background: var(--surface); }
 .eyebrow, .region, .muted, .feels, .updated, .source, .alert-kicker { color: var(--muted); }
 .hero .eyebrow { font-size: var(--t-xs); font-weight: var(--w-regular); letter-spacing: 0.01em; margin-bottom: 4px; }
 .hero .zone { opacity: 0.5; }
+.hero .clock, .hero .zone { white-space: nowrap; }
 .hero h1 { font-size: var(--t-xl); line-height: 1.15; letter-spacing: -0.02em; }
 .hero .region { font-size: var(--t-sm); font-weight: var(--w-regular); margin-top: 2px; margin-bottom: 4px; }
 .hero-body {
