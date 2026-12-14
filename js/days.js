@@ -93,3 +93,14 @@ export function dayChangeLine(day, previousDay, offset, unit) {
   const than = offset <= 1 ? "today" : dayWeekday(previousDay) || "the day before";
   return formatTempChange(high - before, unit, than);
 }
+
+/**
+ * Whether to nudge the card this visit, given what the browser stored last time.
+ * Returns the value to store next, or null when nothing should change.
+ */
+export function swipeHintStep(stored, visits) {
+  if (stored === "done") return { show: false, next: null };
+  const seen = Number(stored) || 0;
+  if (seen >= visits) return { show: false, next: null };
+  return { show: true, next: String(seen + 1) };
+}

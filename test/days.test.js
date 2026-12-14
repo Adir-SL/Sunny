@@ -9,6 +9,7 @@ import {
   dayPrecipPercent,
   dragOffset,
   heroDayCount,
+  swipeHintStep,
   swipeTarget,
   todayDayIndex,
 } from "../js/days.js";
@@ -87,4 +88,11 @@ test("a day's rain chance is the higher of day and night", () => {
 test("a day's moment falls on that date in the place's zone", () => {
   assert.equal(dayMoment(day(2026, 12, 15), zone).toISOString(), "2026-12-15T10:00:00.000Z");
   assert.equal(dayMoment({}, zone), null);
+});
+
+test("the swipe nudge shows on the first few visits and stops once someone has swiped", () => {
+  assert.deepEqual(swipeHintStep(null, 3), { show: true, next: "1" });
+  assert.deepEqual(swipeHintStep("2", 3), { show: true, next: "3" });
+  assert.deepEqual(swipeHintStep("3", 3), { show: false, next: null });
+  assert.deepEqual(swipeHintStep("done", 3), { show: false, next: null });
 });

@@ -37,6 +37,7 @@ import {
   dayPrecipPercent,
   dragOffset,
   heroDayCount,
+  swipeHintStep,
   swipeTarget,
   todayDayIndex,
 } from "./days.js";
@@ -124,6 +125,10 @@ let heroSwipe = null;
 let swallowClick = false;
 /** Set just before a day change renders, so the new day slides in from that side (1 from the right, -1 from the left). */
 let heroEnter = 0;
+/** The swipe nudge plays at most once per page load. */
+let hintShown = false;
+const SWIPE_HINT_KEY = "sunny.swipeHint";
+const SWIPE_HINT_VISITS = 3;
 let lastRenderedBundle = null;
 /** Bumped whenever a place is chosen, so a slow device-location lookup can't override a newer choice. */
 let locateSeq = 0;
@@ -167,7 +172,7 @@ function bind() {
   document.querySelectorAll("[data-unit]").forEach((button) => {
     button.addEventListener("click", () => setUnit(button.dataset.unit));
   });
-  document.querySelectorAll("[data-theme]").forEach((button) => {
+  document.querySelectorAll("button[data-theme]").forEach((button) => {
     button.addEventListener("click", () => {
       applyTheme(button.dataset.theme);
       render();
@@ -421,6 +426,7 @@ function render() {
   els.main.innerHTML = layoutHtml();
   heroEnter = 0;
   lastRenderedBundle = state.bundle;
+  maybeHintSwipe();
   const rail = els.main.querySelector(".rail");
   if (rail && railScroll) rail.scrollLeft = railScroll;
   if (rail && railFocused) rail.querySelector(".rail-item.is-selected")?.focus({ preventScroll: true });
@@ -563,7 +569,11 @@ function heroHtml(view) {
   const many = view.count > 1;
   const enter = heroEnter > 0 ? " enter-next" : heroEnter < 0 ? " enter-prev" : "";
   const dots = many
-    ? `<div class="day-dots" aria-hidden="true">${Array.from({ length: view.count }, (_, index) => `<span${index === view.offset ? ` class="is-on"` : ""}></span>`).join("")}</div>`
+    ? `<div class="day-nav">
+        <button type="button" class="day-step" data-day-step="-1" aria-label="Previous day"${view.offset === 0 ? " disabled" : ""}>${chevron("left")}</button>
+        <div class="day-dots" aria-hidden="true">${Array.from({ length: view.count }, (_, index) => `<span${index === view.offset ? ` class="is-on"` : ""}></span>`).join("")}</div>
+        <button type="button" class="day-step" data-day-step="1" aria-label="Next day"${view.offset >= view.count - 1 ? " disabled" : ""}>${chevron("right")}</button>
+      </div>`
     : "";
   return `<section class="hero${many ? " is-swipeable" : ""}" aria-labelledby="place-name" data-day="${view.offset}"${many ? ` tabindex="0" aria-describedby="hero-days"` : ""}>
       <div class="hero-slide${enter}">
@@ -599,6 +609,11 @@ function heroHtml(view) {
       ${dots}
       ${many ? `<p id="hero-days" class="sr-only">${escapeHtml(dayOffsetLabel(view.offset))}, day ${view.offset + 1} of ${view.count}. Swipe, or use the left and right arrow keys, to see other days.</p>` : ""}
     </section>`;
+}
+
+function chevron(direction) {
+  const d = direction === "left" ? "M10 3.5 5.5 8l4.5 4.5" : "M6 3.5 10.5 8 6 12.5";
+  return `<svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><path d="${d}" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
 }
 
 /** "Tuesday 15 December · Tomorrow" for a later day on the main card. */
@@ -746,6 +761,32 @@ function tickClock() {
   if (line.innerHTML !== html) line.innerHTML = html;
 }
 
+/** Picking an hour shows today on the main card. Coming from a later day, today slides back in from the left. */
+function backToToday() {
+  if (state.heroDay > 0 && !reducedMotion()) heroEnter = -1;
+  state.heroDay = 0;
+}
+
+/** Once someone has moved between days, the card stops nudging to show that it can. */
+function markSwiped() {
+  try { localStorage.setItem(SWIPE_HINT_KEY, "done"); } catch { /* storage unavailable */ }
+}
+
+/** Nudge the card sideways once per visit, for the first few visits, until someone has swiped. */
+function maybeHintSwipe() {
+  if (hintShown || reducedMotion() || state.heroDay !== 0) return;
+  const slide = els.main.querySelector(".hero.is-swipeable .hero-slide");
+  if (!slide) return;
+  try {
+    const step = swipeHintStep(localStorage.getItem(SWIPE_HINT_KEY), SWIPE_HINT_VISITS);
+    if (!step.show) return;
+    localStorage.setItem(SWIPE_HINT_KEY, step.next);
+  } catch { /* storage unavailable: still show it this once */ }
+  hintShown = true;
+  slide.classList.add("hint");
+  slide.addEventListener("animationend", () => slide.classList.remove("hint"), { once: true });
+}
+
 function reducedMotion() {
   return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
 }
@@ -755,7 +796,7 @@ function currentDayCount() {
 }
 
 /** Move the main card to another day, sliding the old one out and the new one in. */
-function goToDay(target, { focus = false } = {}) {
+function goToDay(target, { focus = false, focusSelector = "" } = {}) {
   const hero = els.main.querySelector(".hero");
   const slide = hero?.querySelector(".hero-slide");
   const count = currentDayCount();
@@ -771,6 +812,10 @@ function goToDay(target, { focus = false } = {}) {
     heroEnter = reducedMotion() ? 0 : direction;
     render();
     if (focus) els.main.querySelector(".hero")?.focus({ preventScroll: true });
+    if (focusSelector) {
+      const button = els.main.querySelector(focusSelector);
+      (button && !button.disabled ? button : els.main.querySelector(".hero"))?.focus({ preventScroll: true });
+    }
     const day = (state.bundle?.days?.forecastDays || [])[todayDayIndex(state.bundle?.days?.forecastDays || [], new Date(), timeZone()) + next];
     const condition = next === 0
       ? state.bundle?.current?.weatherCondition?.description?.text
@@ -833,6 +878,8 @@ function onHeroPointerMove(event) {
     if (Math.abs(dx) < 8 || Math.abs(dx) < Math.abs(dy)) return;
     heroSwipe.active = true;
     heroSwipe.hero.classList.add("is-dragging");
+    // A running slide-in or nudge animation would override the finger's position.
+    heroSwipe.hero.querySelector(".hero-slide")?.classList.remove("hint", "enter-next", "enter-prev");
     try { heroSwipe.hero.setPointerCapture(event.pointerId); } catch { /* not capturable */ }
   }
   heroSwipe.dx = dx;
@@ -858,6 +905,7 @@ function onHeroPointerUp(event) {
     if (slide) settleSlide(slide);
     return;
   }
+  markSwiped();
   const target = swipeTarget({
     dx: swipe.dx,
     durationMs: event.timeStamp - swipe.t,
@@ -944,6 +992,12 @@ function onMainClick(event) {
   const action = event.target.closest("[data-action]")?.dataset.action;
   if (action === "retry") loadWeather();
   if (action === "favorite") toggleFavorite();
+  const step = event.target.closest("[data-day-step]")?.dataset.dayStep;
+  if (step) {
+    markSwiped();
+    goToDay(state.heroDay + Number(step), { focusSelector: `.day-step[data-day-step="${step}"]` });
+    return;
+  }
   const tab = event.target.closest("[data-chart-tab]")?.dataset.chartTab;
   if (tab && tab !== state.chartTab) {
     state.chartTab = tab;
@@ -952,13 +1006,13 @@ function onMainClick(event) {
   const hourButton = event.target.closest("[data-hour]");
   if (hourButton && !hourButton.closest(".chart")) {
     state.selectedHour = Number(hourButton.dataset.hour);
-    state.heroDay = 0;
+    backToToday();
     render();
   }
   const hit = event.target.closest(".chart .hit");
   if (hit) {
     state.selectedHour = Number(hit.dataset.hour);
-    state.heroDay = 0;
+    backToToday();
     render();
     document.querySelector(`.rail-item[data-hour="${state.selectedHour}"]`)?.scrollIntoView({ inline: "center", block: "nearest" });
   }
@@ -968,13 +1022,14 @@ function onMainKeydown(event) {
   if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") return;
   if (event.target.matches?.(".hero.is-swipeable")) {
     event.preventDefault();
+    markSwiped();
     goToDay(state.heroDay + (event.key === "ArrowRight" ? 1 : -1), { focus: true });
     return;
   }
   const rail = event.target.closest(".rail");
   if (!rail) return;
   event.preventDefault();
-  state.heroDay = 0;
+  backToToday();
   const count = state.bundle?.hours?.forecastHours?.slice(0, HOURS_SHOWN).length || 0;
   const next = state.selectedHour + (event.key === "ArrowRight" ? 1 : -1);
   state.selectedHour = Math.max(0, Math.min(count - 1, next));
@@ -1040,7 +1095,7 @@ function applyTheme(pref, { persist = true } = {}) {
     faviconLight.media = state.theme === "dark" ? "not all" : "all";
     faviconDark.media = state.theme === "dark" ? "all" : "not all";
   }
-  document.querySelectorAll("[data-theme]").forEach((button) => {
+  document.querySelectorAll("button[data-theme]").forEach((button) => {
     button.setAttribute("aria-pressed", button.dataset.theme === state.themePref ? "true" : "false");
   });
   const type = state.bundle?.current?.weatherCondition?.type;
